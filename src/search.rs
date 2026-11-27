@@ -258,6 +258,33 @@ async fn search_aur(config: &Config, targets: &[String]) -> Result<Vec<raur::Pac
     Ok(matches)
 }
 
+fn search_repo(config: &Config, name: &str) -> String {
+    if config.color.enabled && let Some(style) = config.search_format.repository {
+        style.paint(name).to_string()
+    } else {
+        color_repo(config.color.enabled, name)
+    }
+}
+
+fn search_stats(config: &Config, style: Style, stats: String) -> String {
+    if config.color.enabled && config.search_format.stats.is_some() {
+        style.paint(format!("[{stats}]")).to_string()
+    } else {
+        format!("[{}]", style.paint(stats))
+    }
+}
+
+fn print_description(config: &Config, desc: impl IntoIterator<Item = impl AsRef<str>>) {
+    let style = if config.color.enabled {
+        config.search_format.description.unwrap_or_default()
+    } else {
+        Style::new()
+    };
+    let indent = config.search_format.indent;
+    print!("\n{:indent$}", "");
+    print_indent(style, indent, indent, config.cols, " ", desc);
+}
+
 fn print_pkgbuild_pkg(
     config: &Config,
     repo: &str,
@@ -271,7 +298,7 @@ fn print_pkgbuild_pkg(
         return;
     }
 
-    let c = config.color;
+    let c = config.search_format.colors(config.color);
 
     let name = if let Some(url) = &pkg.url {
         link_str(
@@ -285,7 +312,7 @@ fn print_pkgbuild_pkg(
 
     print!(
         "{}/{} {}",
-        color_repo(c.enabled, &escape_control(repo)),
+        search_repo(config, &escape_control(repo)),
         name,
         c.ss_ver.paint(escape_control(&srcinfo.version())),
     );
@@ -304,14 +331,13 @@ fn print_pkgbuild_pkg(
     }
 
     let none = tr!("None");
-    print!("\n    ");
     let desc = pkg
         .pkgdesc
         .as_deref()
         .unwrap_or(&none)
         .split_whitespace()
         .map(escape_control);
-    print_indent(Style::new(), 4, 4, config.cols, " ", desc);
+    print_description(config, desc);
 
     if config.args.count("s", "search") > 1 {
         info::print(c, 14, config.cols, "    Path", &path.display().to_string());
@@ -324,10 +350,10 @@ fn print_pkg(config: &Config, pkg: &raur::Package, quiet: bool) {
         return;
     }
 
-    let c = config.color;
+    let c = config.search_format.colors(config.color);
     let stats = format!("+{} ~{:.2}", pkg.num_votes, pkg.popularity);
 
-    let aur = color_repo(c.enabled, "aur");
+    let aur = search_repo(config, "aur");
     let aur = if let Ok(url) = config.aur_url.join(&format!("packages/{}", pkg.name)) {
         link_str(c.enabled, &aur, url.as_str())
     } else {
@@ -339,11 +365,11 @@ fn print_pkg(config: &Config, pkg: &raur::Package, quiet: bool) {
         c.ss_name.paint(escape_control(&pkg.name)).to_string()
     };
     print!(
-        "{}/{} {} [{}]",
-        color_repo(c.enabled, &aur),
-        c.ss_name.paint(name),
+        "{}/{} {} {}",
+        aur,
+        name,
         c.ss_ver.paint(escape_control(&pkg.version)),
-        c.ss_stats.paint(stats),
+        search_stats(config, c.ss_stats, stats),
     );
 
     if let Some(date) = pkg.out_of_date {
@@ -369,14 +395,13 @@ fn print_pkg(config: &Config, pkg: &raur::Package, quiet: bool) {
     }
 
     let none = tr!("None");
-    print!("\n    ");
     let desc = pkg
         .description
         .as_deref()
         .unwrap_or(&none)
         .split_whitespace()
         .map(escape_control);
-    print_indent(Style::new(), 4, 4, config.cols, " ", desc);
+    print_description(config, desc);
 
     if config.args.count("s", "search") > 1 {
         if let Some(ref url) = pkg.url {
@@ -395,14 +420,14 @@ fn print_alpm_pkg(config: &Config, pkg: &alpm::Package, quiet: bool) {
         return;
     }
 
-    let c = config.color;
+    let c = config.search_format.colors(config.color);
     let stats = format!(
         "{} {}",
         HumanBytes(pkg.download_size() as u64),
         HumanBytes(pkg.isize() as u64)
     );
     let ver: &str = pkg.version().as_ref();
-    let mut repo = color_repo(c.enabled, &escape_control(pkg.db().unwrap().name()));
+    let mut repo = search_repo(config, &escape_control(pkg.db().unwrap().name()));
     if is_arch_repo(pkg.db().unwrap().name())
         && let Ok(url) = config.arch_url.join(&format!(
             "packages/{}/{}/{}/",
@@ -421,11 +446,11 @@ fn print_alpm_pkg(config: &Config, pkg: &alpm::Package, quiet: bool) {
     };
 
     print!(
-        "{}/{} {} [{}]",
-        color_repo(c.enabled, &repo),
-        c.ss_name.paint(name),
+        "{}/{} {} {}",
+        repo,
+        name,
         c.ss_ver.paint(escape_control(ver)),
-        c.ss_stats.paint(stats),
+        search_stats(config, c.ss_stats, stats),
     );
 
     if let Ok(repo_pkg) = config.alpm.localdb().pkg(pkg.name()) {
@@ -442,25 +467,25 @@ fn print_alpm_pkg(config: &Config, pkg: &alpm::Package, quiet: bool) {
     }
 
     if !pkg.groups().is_empty() {
-        print!(" {}", c.ss_orphaned.paint("("));
-        print!(
-            "{}",
-            c.ss_orphaned
-                .paint(escape_control(pkg.groups().first().unwrap()))
-        );
+        let style = if c.enabled {
+            config.search_format.groups.unwrap_or(config.color.ss_orphaned)
+        } else {
+            Style::new()
+        };
+        print!(" {}", style.paint("("));
+        print!("{}", style.paint(escape_control(pkg.groups().first().unwrap())));
         for group in pkg.groups().iter().skip(1) {
-            print!(" {}", c.ss_orphaned.paint(escape_control(group)));
+            print!(" {}", style.paint(escape_control(group)));
         }
-        print!("{}", c.ss_orphaned.paint(")"));
+        print!("{}", style.paint(")"));
     }
 
-    print!("\n    ");
     let desc = pkg.desc();
     let desc = desc
         .unwrap_or_default()
         .split_whitespace()
         .map(escape_control);
-    print_indent(Style::new(), 4, 4, config.cols, " ", desc);
+    print_description(config, desc);
 
     if config.args.count("s", "search") > 1
         && let Some(url) = pkg.url()
@@ -605,7 +630,7 @@ pub fn interactive_menu(
 }
 
 fn print_any_pkg(config: &Config, n: usize, pad: usize, pkg: &AnyPkg) {
-    let c = config.color;
+    let c = config.search_format.colors(config.color);
     match pkg {
         AnyPkg::RepoPkg(pkg) => {
             let n = format!("{:>pad$}", n + 1, pad = pad);

@@ -146,6 +146,116 @@ impl Colors {
     }
 }
 
+/// Overrides for package search results only. Unset values retain Paru's defaults.
+#[derive(Debug, Clone, Copy, SmartDefault)]
+pub struct SearchFormat {
+    pub number: Option<Style>,
+    pub repository: Option<Style>,
+    pub name: Option<Style>,
+    pub version: Option<Style>,
+    pub stats: Option<Style>,
+    pub installed: Option<Style>,
+    pub description: Option<Style>,
+    pub out_of_date: Option<Style>,
+    pub orphaned: Option<Style>,
+    pub groups: Option<Style>,
+    #[default = 4]
+    pub indent: usize,
+}
+
+impl SearchFormat {
+    pub fn colors(&self, mut colors: Colors) -> Colors {
+        if colors.enabled {
+            colors.number_menu = self.number.unwrap_or(colors.number_menu);
+            colors.ss_name = self.name.unwrap_or(colors.ss_name);
+            colors.ss_ver = self.version.unwrap_or(colors.ss_ver);
+            colors.ss_stats = self.stats.unwrap_or(colors.ss_stats);
+            colors.ss_installed = self.installed.unwrap_or(colors.ss_installed);
+            colors.ss_ood = self.out_of_date.unwrap_or(colors.ss_ood);
+            colors.ss_orphaned = self.orphaned.unwrap_or(colors.ss_orphaned);
+        }
+        colors
+    }
+
+    pub fn parse(&mut self, key: &str, value: Option<&str>) -> Result<()> {
+        let value = value.context(tr!("key can not be empty"))?;
+        let slot = match key {
+            "NumberColor" => &mut self.number,
+            "RepositoryColor" => &mut self.repository,
+            "NameColor" => &mut self.name,
+            "VersionColor" => &mut self.version,
+            "StatsColor" => &mut self.stats,
+            "InstalledColor" => &mut self.installed,
+            "DescriptionColor" => &mut self.description,
+            "OutOfDateColor" => &mut self.out_of_date,
+            "OrphanedColor" => &mut self.orphaned,
+            "GroupColor" => &mut self.groups,
+            "DescriptionIndent" => {
+                let indent: usize = value.parse()?;
+                ensure!(indent <= 256, "DescriptionIndent must be between 0 and 256");
+                self.indent = indent;
+                return Ok(());
+            }
+            _ => bail!("unknown option '{}' in section [search]", key),
+        };
+        *slot = parse_search_style(value).with_context(|| format!("invalid {}", key))?;
+        Ok(())
+    }
+}
+
+fn parse_search_style(value: &str) -> Result<Option<Style>> {
+    use ansiterm::Color;
+
+    let mut words = value.split_whitespace();
+    let color = words.next().context("expected a color")?.to_ascii_lowercase();
+    if color == "auto" {
+        ensure!(words.next().is_none(), "auto does not accept style attributes");
+        return Ok(None);
+    }
+
+    let mut style = Style::new();
+    if color != "default" {
+        let foreground = match color.as_str() {
+            "black" => Color::Black,
+            "red" => Color::Red,
+            "green" => Color::Green,
+            "yellow" => Color::Yellow,
+            "blue" => Color::Blue,
+            "magenta" | "purple" => Color::Purple,
+            "cyan" => Color::Cyan,
+            "white" => Color::White,
+            "gray" | "grey" | "dark-gray" => Color::DarkGray,
+            "bright-red" => Color::BrightRed,
+            "bright-green" => Color::BrightGreen,
+            "bright-yellow" => Color::BrightYellow,
+            "bright-blue" => Color::BrightBlue,
+            "bright-magenta" | "bright-purple" => Color::BrightPurple,
+            "bright-cyan" => Color::BrightCyan,
+            "bright-white" | "bright-gray" => Color::BrightGray,
+            _ if color.starts_with("rgb:") => {
+                let hex = &color[4..];
+                ensure!(hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
+                    "expected rgb:RRGGBB");
+                let rgb = u32::from_str_radix(hex, 16)?;
+                Color::RGB((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+            }
+            _ => Color::Fixed(color.parse::<u8>().context("expected a named color, 0-255, or rgb:RRGGBB")?),
+        };
+        style = style.fg(foreground);
+    }
+
+    for attr in words {
+        style = match attr {
+            "bold" => style.bold(),
+            "dim" | "dimmed" => style.dimmed(),
+            "italic" => style.italic(),
+            "underline" => style.underline(),
+            _ => bail!("unknown style attribute '{}'", attr),
+        };
+    }
+    Ok(Some(style))
+}
+
 pub trait ConfigEnum: Sized + PartialEq + Copy + Clone + fmt::Debug + 'static {
     const VALUE_LOOKUP: &'static [(&'static str, Self)];
 
@@ -414,6 +524,7 @@ pub struct Config {
     pub pacman: pacmanconf::Config,
     pub alpm: Alpm,
     pub color: Colors,
+    pub search_format: SearchFormat,
     pub targets: Vec<String>,
 
     #[default(Url::parse("https://aur.archlinux.org").unwrap())]
@@ -574,7 +685,7 @@ impl Ini for Config {
         let err = match cb.kind {
             CallbackKind::Section(section) => {
                 self.section = Some(section.to_string());
-                if !matches!(section, "options" | "bin" | "env")
+                if !matches!(section, "options" | "bin" | "env" | "search")
                     && self.pkgbuild_repos.repo(section).is_none()
                 {
                     if matches!(section, "local" | "aur" | "pkg" | "base") || section.contains('.')
@@ -998,6 +1109,7 @@ then initialise it with:
             "options" => self.parse_option(key, value),
             "bin" => self.parse_bin(key, value),
             "env" => self.parse_env(key, value),
+            "search" => self.search_format.parse(key, value),
             repo => self.parse_repo(repo, key, value),
         }
     }
@@ -1418,5 +1530,51 @@ mod tests {
         assert!(!config.is_too_new("pkg-git", 100, 100, 60));
         assert!(!config.is_too_new("trusted-pkg", 100, 100, 60));
         assert!(config.is_too_new("pkg", 100, 100, 60));
+    }
+}
+
+#[cfg(test)]
+mod search_format_tests {
+    use super::{Colors, Config, SearchFormat, parse_search_style};
+    use ansiterm::Color;
+
+    #[test]
+    fn search_style_values() {
+        let style = parse_search_style("229 bold").unwrap().unwrap();
+        assert_eq!(style.foreground, Some(Color::Fixed(229)));
+        assert!(style.is_bold);
+        let style = parse_search_style("rgb:949494").unwrap().unwrap();
+        assert_eq!(style.foreground, Some(Color::RGB(148, 148, 148)));
+        assert_eq!(parse_search_style("magenta").unwrap().unwrap().foreground,
+            Some(Color::Purple));
+        assert!(parse_search_style("auto").unwrap().is_none());
+        assert_eq!(parse_search_style("default").unwrap().unwrap().paint("x").to_string(), "x");
+        for invalid in ["", "256", "-1", "rgb:abcd", "rgb:gggggg", "red invalid", "auto bold"] {
+            assert!(parse_search_style(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn search_configuration_and_color_policy() {
+        let mut config = Config::default();
+        assert_eq!(config.search_format.indent, 4);
+        config.section = Some("search".to_owned());
+        config.parse_directive("NameColor", Some("229 bold")).unwrap();
+        config.parse_directive("DescriptionIndent", Some("8")).unwrap();
+        assert_eq!(config.search_format.indent, 8);
+        assert!(config.parse_directive("DescriptionIndent", Some("257")).is_err());
+        assert!(config.parse_directive("NameColor", None).is_err());
+        assert!(config.parse_directive("UnknownColor", Some("red")).is_err());
+        let upstream = Colors::new();
+        let styled = config.search_format.colors(upstream);
+        assert_eq!(styled.ss_name.foreground, Some(Color::Fixed(229)));
+        assert_eq!(styled.ss_ver.foreground, upstream.ss_ver.foreground);
+        assert_eq!(SearchFormat::default().colors(upstream).ss_name.paint("x").to_string(),
+            upstream.ss_name.paint("x").to_string());
+        let disabled = config.search_format.colors(Colors::from("never"));
+        assert!(!disabled.enabled);
+        assert_eq!(disabled.ss_name.paint("x").to_string(), "x");
+        config.parse_directive("NameColor", Some("auto")).unwrap();
+        assert!(config.search_format.name.is_none());
     }
 }

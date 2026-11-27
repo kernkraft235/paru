@@ -332,6 +332,64 @@ This option disables that behavior, keeping the both all versions and only updat
 .B SkipReview
 Skip the review process.
 
+.SH SEARCH
+Options belonging to the [search] section. These customize the appearance of
+ordinary searches and interactive package selection, including results from
+package repositories, the AUR and PKGBUILD repositories. Unset options preserve
+the built-in formatting. Colors are ignored when color output is disabled.
+
+Color values are a named ANSI color (for example yellow, magenta, gray,
+bright-yellow or bright-magenta), an index from 0 to 255, or a 24-bit value
+in the form rgb:RRGGBB. Use default for the terminal's unstyled foreground,
+or auto to restore Paru's built-in style. Optionally append one or more of
+bold, dim, italic or underline, separated by spaces. Hexadecimal RGB values
+use the rgb: prefix because # introduces a comment in configuration files.
+
+.TP
+.B NumberColor = Color
+Interactive selection number.
+
+.TP
+.B RepositoryColor = Color
+Repository name before the slash. The built-in style varies by repository.
+
+.TP
+.B NameColor = Color
+Package name.
+
+.TP
+.B VersionColor = Color
+Available package version.
+
+.TP
+.B StatsColor = Color
+Bracketed AUR votes and popularity, or repository download and installed sizes.
+
+.TP
+.B InstalledColor = Color
+Installed status or installed version tag.
+
+.TP
+.B DescriptionColor = Color
+Package description, including wrapped lines.
+
+.TP
+.B OutOfDateColor = Color
+Out-of-date AUR package tag.
+
+.TP
+.B OrphanedColor = Color
+Orphaned AUR package tag.
+
+.TP
+.B GroupColor = Color
+Package group names.
+
+.TP
+.B DescriptionIndent = N
+Number of spaces before descriptions and their wrapped lines, from 0 to 256.
+Defaults to 4. This setting also applies without color output.
+
 .SH BIN
 Options belonging to the [bin] section.
 
